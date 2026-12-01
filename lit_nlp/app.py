@@ -23,6 +23,7 @@ import os
 import random
 import threading
 from typing import Any, Optional, TypedDict, Union, cast, get_type_hints
+import urllib.parse
 
 from absl import logging
 from lit_nlp.api import components as lit_components
@@ -93,6 +94,50 @@ def _get_compatible_names(
       for name, candidate in candidates.items()
       if candidate.is_compatible(model=model, dataset=dataset)
   ]
+
+
+def _check_request_origin(
+    request: Any, allow_navigation: bool = False
+) -> Optional[str]:
+  """Validates Fetch Metadata and Origin headers to prevent CSRF.
+
+  Args:
+    request: Werkzeug Request object.
+    allow_navigation: Whether to allow direct top-level browser navigations
+      (Sec-Fetch-Site: none), e.g., for /load_and_go.
+
+  Returns:
+    An error message string if the request should be rejected, or None if valid.
+  """
+  headers = getattr(request, 'headers', None)
+  if headers is None:
+    return None
+
+  sec_fetch_site = headers.get('Sec-Fetch-Site')
+  if isinstance(sec_fetch_site, str) and sec_fetch_site:
+    allowed_sites = (
+        ('same-origin', 'none') if allow_navigation else ('same-origin',)
+    )
+    if sec_fetch_site.lower() not in allowed_sites:
+      return f'Cross-origin request blocked (Sec-Fetch-Site: {sec_fetch_site}).'
+
+  origin = headers.get('Origin')
+  if isinstance(origin, str) and origin:
+    if origin.lower() == 'null':
+      return 'Cross-origin request blocked (Origin: null).'
+    # When Sec-Fetch-Site is 'same-origin', the browser guarantees same-origin
+    # even behind reverse proxies (e.g. Colab) that may rewrite the Host header.
+    if not (
+        isinstance(sec_fetch_site, str)
+        and sec_fetch_site.lower() == 'same-origin'
+    ):
+      parsed_origin = urllib.parse.urlparse(origin)
+      request_host = getattr(request, 'host', None)
+      if isinstance(request_host, str) and request_host:
+        if parsed_origin.netloc.lower() != request_host.lower():
+          return f'Cross-origin request blocked (Origin: {origin}).'
+
+  return None
 
 
 class LitApp(object):
@@ -887,6 +932,25 @@ class LitApp(object):
 
     @functools.wraps(fn)
     def _handler(app: wsgi_app.App, request, environ):
+      if request.method != 'POST':
+        return app.respond(
+            request,
+            f'Method {request.method} not allowed. Use POST.',
+            'text/plain',
+            405,
+        )
+      if csrf_error := _check_request_origin(request, allow_navigation=False):
+        logging.warning(
+            'Blocked %s %s: %s', request.method, request.path, csrf_error
+        )
+        return app.respond(request, csrf_error, 'text/plain', 403)
+      if request.mimetype != 'application/json':
+        return app.respond(
+            request,
+            'Content-Type must be application/json.',
+            'text/plain',
+            415,
+        )
       kw = request.args.to_dict()
       # The frontend needs "simple" data (e.g. NumPy arrays converted to lists),
       # but for requests from Python we may want to use the invertible encoding

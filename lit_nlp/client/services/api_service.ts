@@ -320,7 +320,11 @@ export class ApiService extends LitService {
     const url = encodeURI(`.${endpoint}?${paramsArray.join('&')}`);
     const body = JSON.stringify({inputs: processedInputs, config});
     try {
-      const res = await fetch(url, {method: 'POST', body});
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body,
+      });
       // All responses are parsed as text so that we can use the custom reviver
       // with JSON.parse() below. See more about this parameter at:
       // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/parse#the_reviver_parameter
