@@ -47,8 +47,6 @@ export class UrlConfiguration {
   expandedModule?: string;
   compareExamplesEnabled?: boolean;
   layoutName?: string;
-  /** Path to load a new dataset from, on pageload. */
-  newDatasetPath?: string;
   documentationOpen?: boolean;
   colorBy?: string;
   savedDatapointsId?: string;
@@ -116,8 +114,6 @@ const EXPANDED_MODULE_KEY = 'expanded_module';
 const DOC_OPEN_KEY = 'doc_open';
 const LAYOUT_KEY = 'layout';
 const DATA_FIELDS_KEY_SUBSTRING = 'data';
-/** Path to load a new dataset from, on pageload. */
-const NEW_DATASET_PATH = 'new_dataset_path';
 const COLOR_BY_KEY = 'color_by';
 const SAVED_DATAPOINTS_ID = 'saved_datapoints_id';
 
@@ -204,8 +200,6 @@ export class UrlService extends LitService {
         urlConfiguration.selectedTabLeft = this.urlParseString(value);
       } else if (key === LAYOUT_KEY) {
         urlConfiguration.layoutName = this.urlParseString(value);
-      } else if (key === NEW_DATASET_PATH) {
-        urlConfiguration.newDatasetPath = this.urlParseString(value);
       } else if (key === SAVED_DATAPOINTS_ID) {
         urlConfiguration.savedDatapointsId = this.urlParseString(value);
       } else if (key.startsWith(DATA_FIELDS_KEY_SUBSTRING)) {

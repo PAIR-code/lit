@@ -51,25 +51,10 @@ class AppTest(absltest.TestCase):
         demo_mode=demo_mode,
     )
 
-  def test_create_dataset_blocked_in_demo_mode(self):
-    app = self._make_app(demo_mode=True)
-    result = app._create_dataset(
-        data={'config': {'new_name': 'new_ds', 'val': 2.0}},
-        dataset_name='test_ds',
-    )
-    self.assertIsNone(result)
-    self.assertNotIn('new_ds', app._datasets)
-
-  def test_create_dataset_succeeds_when_not_demo_mode(self):
+  def test_create_dataset_endpoint_removed(self):
     app = self._make_app(demo_mode=False)
-    result = app._create_dataset(
-        data={'config': {'new_name': 'new_ds', 'val': 2.0}},
-        dataset_name='test_ds',
-    )
-    self.assertIsNotNone(result)
-    _, new_name = result
-    self.assertEqual(new_name, 'new_ds')
-    self.assertIn('new_ds', app._datasets)
+    self.assertNotIn('/create_dataset', app._wsgi_app._handlers)
+    self.assertFalse(hasattr(app, '_create_dataset'))
 
   def test_create_model_blocked_in_demo_mode(self):
     app = self._make_app(demo_mode=True)
@@ -159,19 +144,16 @@ class AppTest(absltest.TestCase):
     self.assertEqual(status, 415)
     self.assertNotIn('pwn_model', app._models)
 
-    ds_payload = json.dumps(
-        {'config': {'new_name': 'pwn_ds', 'val': 2.0}}
-    ).encode('utf-8')
     status, _, _ = self._call_wsgi(
         app,
-        '/create_dataset',
+        '/create_model',
         method='POST',
-        query_string='dataset_name=test_ds',
-        body=ds_payload,
+        query_string='model_name=test_model',
+        body=payload,
         content_type='application/x-www-form-urlencoded',
     )
     self.assertEqual(status, 415)
-    self.assertNotIn('pwn_ds', app._datasets)
+    self.assertNotIn('pwn_model', app._models)
 
   def test_make_handler_blocks_cross_origin_even_with_json(self):
     app = self._make_app(demo_mode=False)

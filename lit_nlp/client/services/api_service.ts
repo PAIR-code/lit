@@ -68,25 +68,6 @@ export class ApiService extends LitService {
   }
 
   /**
-   * Request the server to create a new dataset.
-   * Loads the server on the backend, but examples need to be
-   * fetched to the frontend separately using getDataset().
-   * Returns (updated metadata, name of just-loaded dataset)
-   * @param dataset name of (base) dataset to dispatch to load()
-   * @param config a dictionary continaing the values for parameterizing the
-   *    initialization of the Dataset. The keys of this dictionary should align
-   *    with and satisfy the requirements of the `Dataset.init_spec()`.
-   */
-  async createDataset(dataset: string, config: CallConfig):
-      Promise<[LitMetadata, string]> {
-    const loadMessage = 'Creating new dataset';
-    return this.queryServer(
-        '/create_dataset',
-        {'dataset_name': dataset},
-        [], loadMessage, config);
-  }
-
-  /**
    * Request the server to create a new model.
    * Loads the model on the backend.
    * Returns (updated metadata, name of just-loaded model)
