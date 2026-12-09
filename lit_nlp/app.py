@@ -23,6 +23,7 @@ import os
 import random
 import threading
 from typing import Any, Optional, TypedDict, Union, cast, get_type_hints
+import urllib.parse
 
 from absl import logging
 from lit_nlp.api import components as lit_components
@@ -95,6 +96,50 @@ def _get_compatible_names(
   ]
 
 
+def _check_request_origin(
+    request: Any, allow_navigation: bool = False
+) -> Optional[str]:
+  """Validates Fetch Metadata and Origin headers to prevent CSRF.
+
+  Args:
+    request: Werkzeug Request object.
+    allow_navigation: Whether to allow direct top-level browser navigations
+      (Sec-Fetch-Site: none), e.g., for /load_and_go.
+
+  Returns:
+    An error message string if the request should be rejected, or None if valid.
+  """
+  headers = getattr(request, 'headers', None)
+  if headers is None:
+    return None
+
+  sec_fetch_site = headers.get('Sec-Fetch-Site')
+  if isinstance(sec_fetch_site, str) and sec_fetch_site:
+    allowed_sites = (
+        ('same-origin', 'none') if allow_navigation else ('same-origin',)
+    )
+    if sec_fetch_site.lower() not in allowed_sites:
+      return f'Cross-origin request blocked (Sec-Fetch-Site: {sec_fetch_site}).'
+
+  origin = headers.get('Origin')
+  if isinstance(origin, str) and origin:
+    if origin.lower() == 'null':
+      return 'Cross-origin request blocked (Origin: null).'
+    # When Sec-Fetch-Site is 'same-origin', the browser guarantees same-origin
+    # even behind reverse proxies (e.g. Colab) that may rewrite the Host header.
+    if not (
+        isinstance(sec_fetch_site, str)
+        and sec_fetch_site.lower() == 'same-origin'
+    ):
+      parsed_origin = urllib.parse.urlparse(origin)
+      request_host = getattr(request, 'host', None)
+      if isinstance(request_host, str) and request_host:
+        if parsed_origin.netloc.lower() != request_host.lower():
+          return f'Cross-origin request blocked (Origin: {origin}).'
+
+  return None
+
+
 class LitApp(object):
   """LIT WSGI application."""
 
@@ -111,7 +156,7 @@ class LitApp(object):
       }
 
       # List compatible datasets.
-      info['datasets'] = [
+      info['datasets'] = [  # pyrefly: ignore[bad-assignment]
           name for name, dataset in self._datasets.items()
           if model.is_compatible_with_dataset(dataset)
       ]
@@ -134,13 +179,13 @@ class LitApp(object):
             _get_compatible_names(self._metrics, model, dataset)
         )
 
-      info['generators'] = [
+      info['generators'] = [  # pyrefly: ignore[bad-assignment]
           name for name in self._generators.keys() if name in compat_gens
       ]
-      info['interpreters'] = [
+      info['interpreters'] = [  # pyrefly: ignore[bad-assignment]
           name for name in self._interpreters.keys() if name in compat_interps
       ]
-      info['metrics'] = [
+      info['metrics'] = [  # pyrefly: ignore[bad-assignment]
           name for name in self._metrics.keys() if name in compat_metrics
       ]
       model_info[name] = info
@@ -213,7 +258,7 @@ class LitApp(object):
         len(inputs),
         dataset_name,
     )
-    return [index[ex] if isinstance(ex, str) else ex for ex in inputs]
+    return [index[ex] if isinstance(ex, str) else ex for ex in inputs]  # pyrefly: ignore[bad-index]
 
   def _save_datapoints(
       self,
@@ -297,16 +342,16 @@ class LitApp(object):
 
     # Figure out what to return to the frontend.
     output_spec = self._get_model_spec(model)['output']
-    requested_types = requested_types.split(',') if requested_types else []
-    requested_fields = requested_fields.split(',') if requested_fields else []
+    requested_types = requested_types.split(',') if requested_types else []  # pyrefly: ignore[bad-assignment]
+    requested_fields = requested_fields.split(',') if requested_fields else []  # pyrefly: ignore[bad-assignment]
     logging.info('Requested types: %s, fields: %s', str(requested_types),
                  str(requested_fields))
-    for t_name in requested_types:
+    for t_name in requested_types:  # pyrefly: ignore[not-iterable]
       t_class = getattr(types, t_name, None)
-      if not issubclass(t_class, types.LitType):
+      if not issubclass(t_class, types.LitType):  # pyrefly: ignore[bad-argument-type]
         raise TypeError(f"Class '{t_name}' is not a valid LitType.")
-      requested_fields.extend(utils.find_spec_keys(output_spec, t_class))
-    ret_keys = set(requested_fields)  # de-dupe
+      requested_fields.extend(utils.find_spec_keys(output_spec, t_class))  # pyrefly: ignore[missing-attribute]
+    ret_keys = set(requested_fields)  # de-dupe  # pyrefly: ignore[bad-argument-type]
 
     # Return selected keys.
     logging.info('Will return keys: %s', str(ret_keys))
@@ -336,7 +381,7 @@ class LitApp(object):
       example['data'] = dict(annotated_dataset.examples[i], _id=new_id)
       example['id'] = new_id
 
-    return data['inputs']  # pytype: disable=bad-return-type  # always-use-return-annotations
+    return data['inputs']
 
   def _post_new_data(
       self,
@@ -411,50 +456,6 @@ class LitApp(object):
       raise ValueError('Must provide a "dataset_name" to get examples.')
     return list(self._datasets[dataset_name].indexed_examples)
 
-  def _create_dataset(
-      self,
-      data: types.JsonDict,
-      dataset_name: Optional[str] = None,
-      **unused_kw,
-  ):
-    """Create a dataset, updating and returning the metadata."""
-    if dataset_name is None:
-      raise ValueError('No base dataset specified.')
-
-    config: Optional[dict[str, Any]] = data.get('config')
-    if config is None:
-      raise ValueError('No config specified.')
-
-    new_name: Optional[str] = config.pop('new_name', None)
-    if new_name is None:
-      raise ValueError('No name provided for the new dataset.')
-    elif new_name in self._datasets:
-      return (self._info, new_name)  # Return the existing dataset
-
-    if (loader_info := self._dataset_loaders.get(dataset_name)) is None:
-      raise ValueError(
-          f'No loader information (Cls + init_spec) found for {dataset_name}'
-      )
-
-    dataset_cls, dataset_init_spec = loader_info
-
-    if dataset_init_spec is not None:
-      initializer_name = getattr(dataset_cls, '__name__', repr(dataset_cls))
-      utils.validate_config_against_spec(
-          config,
-          dataset_init_spec,
-          f'{dataset_name} ({initializer_name})',
-          raise_for_unsupported=True,
-      )
-
-    new_dataset = dataset_cls(**config)
-    annotated_dataset = self._run_annotators(new_dataset)
-    self._datasets[new_name] = lit_dataset.IndexedDataset(
-        base=annotated_dataset, id_fn=caching.input_hash
-    )
-    self._info = self._build_metadata()
-    return (self._info, new_name)
-
   def _create_model(
       self, data: types.JsonDict, model_name: Optional[str] = None, **unused_kw
   ):
@@ -484,7 +485,7 @@ class LitApp(object):
 
     Returns:
       A tuple containing the updated LitApp metadata and the name of the models
-      that were added.
+      that were added, or None if in demo mode.
 
     Raises:
       ValueError: If any of the following are missing: model_name, the config,
@@ -492,6 +493,10 @@ class LitApp(object):
         configured for the provided model_name; or if there is a name collision
         with one of the models returned by a multiple-model loader.
     """
+    if self._demo_mode:
+      logging.warning('Attempted to create a model in demo mode.')
+      return None
+
     if model_name is None:
       raise ValueError('No base model specified.')
 
@@ -587,11 +592,12 @@ class LitApp(object):
 
     dataset = self._datasets[dataset_name]
     # Nested list, containing generated examples from each input.
-    all_generated: list[list[Input]] = genny.run(  # pytype: disable=annotation-type-mismatch  # always-use-return-annotations
+    all_generated: list[list[Input]] = genny.run(
         [ex['data'] for ex in data['inputs']],
         self._models[model],
         dataset,
-        config=config)
+        config=config,
+    )
 
     # Annotate datapoints
     def annotate_generated(datapoints):
@@ -861,7 +867,7 @@ class LitApp(object):
     for annotator in self._annotators:
       annotator.annotate(datapoints, dataset, annotated_spec)
     return lit_dataset.Dataset(
-        base=dataset, examples=datapoints, spec=annotated_spec)
+        base=dataset, examples=datapoints, spec=annotated_spec)  # pyrefly: ignore[bad-argument-type]
 
   def make_handler(self, fn):
     """Convenience wrapper to handle args and serialization.
@@ -878,6 +884,25 @@ class LitApp(object):
 
     @functools.wraps(fn)
     def _handler(app: wsgi_app.App, request, environ):
+      if request.method != 'POST':
+        return app.respond(
+            request,
+            f'Method {request.method} not allowed. Use POST.',
+            'text/plain',
+            405,
+        )
+      if csrf_error := _check_request_origin(request, allow_navigation=False):
+        logging.warning(
+            'Blocked %s %s: %s', request.method, request.path, csrf_error
+        )
+        return app.respond(request, csrf_error, 'text/plain', 403)
+      if request.mimetype != 'application/json':
+        return app.respond(
+            request,
+            'Content-Type must be application/json.',
+            'text/plain',
+            415,
+        )
       kw = request.args.to_dict()
       # The frontend needs "simple" data (e.g. NumPy arrays converted to lists),
       # but for requests from Python we may want to use the invertible encoding
@@ -1009,9 +1034,9 @@ class LitApp(object):
 
     # Interpreter initialization
     if interpreters is not None:
-      self._interpreters = core.required_interpreters() | interpreters
+      self._interpreters = core.required_interpreters() | interpreters  # pyrefly: ignore[unsupported-operation]
     else:
-      self._interpreters = core.default_interpreters(self._models)
+      self._interpreters = core.default_interpreters(self._models)  # pyrefly: ignore[bad-argument-type]
 
     if metrics is not None:
       self._metrics = metrics
@@ -1061,7 +1086,6 @@ class LitApp(object):
         '/get_info': self._get_info,
         # Dataset-related endpoints.
         '/get_dataset': self._get_dataset,
-        '/create_dataset': self._create_dataset,
         '/create_model': self._create_model,
         '/get_generated': self._get_generated,
         '/save_datapoints': self._save_datapoints,

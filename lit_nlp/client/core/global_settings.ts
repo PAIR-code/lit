@@ -105,18 +105,9 @@ export class GlobalSettingsComponent extends MobxLitElement {
   @observable private readonly openDatasetKeys: Set<string> = new Set();
   @observable private readonly openLayoutKeys: Set<string> = new Set();
 
-  @observable private datasetToLoad?: string = undefined;
   @observable private modelToLoad?: string = undefined;
   @observable private loadingCallConfig: CallConfig = {};
   @observable private missingCallConfigFields: string[] = [];
-
-  @computed get loadableDatasets(): string[] {
-    const {datasets} = this.appState.metadata.initSpecs;
-    const loadable = Object.entries(datasets)
-        .filter(([, spec]) => spec != null)
-        .map(([name, ]) => name);
-    return loadable;
-  }
 
   @computed get loadableModels(): string[] {
     const {models} = this.appState.metadata.initSpecs;
@@ -162,10 +153,7 @@ export class GlobalSettingsComponent extends MobxLitElement {
   private resetLoadingCallConfig() {
     let spec;
 
-    if (this.selectedTab === 'Dataset') {
-      const name = this.datasetToLoad || this.loadableDatasets[0];
-      spec = this.appState.metadata.initSpecs.datasets[name];
-    } else if (this.selectedTab === 'Models') {
+    if (this.selectedTab === 'Models') {
       const name = this.modelToLoad || this.loadableModels[0];
       spec = this.appState.metadata.initSpecs.models[name];
     }
@@ -625,58 +613,8 @@ export class GlobalSettingsComponent extends MobxLitElement {
     //       `datapoint${datapoints.length === 1 ? '' : 's'} from `+
     //       `${this.pathForDatapoints}`;
     // };
-    const loaderDataset = this.datasetToLoad || this.loadableDatasets[0];
-    const loaderSpec = this.appState.metadata.initSpecs.datasets[loaderDataset];
-
-    const selectDataset = (e: Event) => {
-      this.datasetToLoad = (e.target as HTMLSelectElement).value;
-      const initSpec =
-          this.appState.metadata.initSpecs.datasets[this.datasetToLoad];
-      if (initSpec != null) {
-        this.loadingCallConfig = initializeCallConfig(initSpec);
-      }
-    };
-
-    const loadDataset = async () => {
-      this.missingCallConfigFields = validateCallConfig(
-        this.loadingCallConfig, loaderSpec);
-      this.status = this.missingCallConfigFields.length ?
-          "Missing required dataset initialization parameters." : undefined;
-
-      if (this.missingCallConfigFields.length) return;
-
-      let newInfo;
-
-      try {
-        newInfo = await this.apiService.createDataset(
-          loaderDataset, this.loadingCallConfig);
-      } catch {
-        this.status = 'Unable to load dataset';
-      }
-
-      if (newInfo == null) {return;}
-      const [metadata, datasetName] = newInfo;
-      if (loaderSpec != null) {
-        this.loadingCallConfig = initializeCallConfig(loaderSpec);
-      }
-      this.appState.metadata = metadata;
-      this.selectedDataset = datasetName;
-    };
-
-    const hideLoadingControls = this.appState.metadata.demoMode ||
-                                loaderDataset == null || loaderSpec == null;
-    const loadingControls = hideLoadingControls ?
-        html`` : this.renderLoader(
-          'Dataset',
-          this.loadableDatasets,
-          loaderDataset,
-          loaderSpec,
-          selectDataset,
-          loadDataset
-        );
-
     return this.renderConfigPage(
-        'Dataset', DATASET_DESC, configListHTML, buttonsHTML, loadingControls);
+        'Dataset', DATASET_DESC, configListHTML, buttonsHTML);
   }
 
   /**

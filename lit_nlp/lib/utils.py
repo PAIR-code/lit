@@ -192,7 +192,7 @@ def unbatch_preds(
   """
   if not isinstance(preds, dict):
     for pred in preds:
-      yield pred
+      yield pred  # pyrefly: ignore[invalid-yield]
   else:
     for i in range(_extract_batch_length(preds)):
       yield {key: value[i] for key, value in preds.items()}
@@ -281,7 +281,7 @@ def validate_config_against_spec(
     raise_for_unsupported: If true, raises a KeyError if the config contains
       keys that are not present in the Spec. Unsupported keys are assumed to be
       acceptable for subclasses of lit_nlp.api.components, but unacceptable for
-      APIs that instantiate new instances of a class (e.g., /create_dataset).
+      APIs that instantiate new instances of a class (e.g., /create_model).
 
   Returns:
     The config passed in as the first argument, if validation is successful.
