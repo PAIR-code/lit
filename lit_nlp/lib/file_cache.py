@@ -18,6 +18,7 @@ from collections.abc import Mapping
 import functools
 import hashlib
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -38,6 +39,16 @@ _HTTP_SESSION = requests
 
 DEFAULT_FILE_CACHE_PATH = '/tmp/lit_nlp/file_cache'
 FILE_CACHE_PATH_ENV = os.getenv('LIT_FILE_CACHE_PATH', DEFAULT_FILE_CACHE_PATH)
+_TRUSTED_URL_HOST = 'storage.googleapis.com'
+_TRUSTED_URL_PATH_PREFIX = '/what-if-tool-resources/'
+# Allowlist for trusted GCS resource URLs: HTTPS on the exact GCS host with
+# one or more non-empty path segments using only safe characters (no userinfo,
+# port, query, fragment, params, percent-encoding, or whitespace).
+_TRUSTED_REMOTE_URL_RE = re.compile(
+    rf'(?i:https://{re.escape(_TRUSTED_URL_HOST)})'
+    rf'{re.escape(_TRUSTED_URL_PATH_PREFIX)}'
+    r'([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)'
+)
 # TODO(b/254110131): Update model initialization code in
 # ablation_flip_int_test.py, hotflip_int_test.py, tcav_test.py, and
 # thresholder_test.py to be compatible with the use of absl.flags here (via
@@ -52,6 +63,35 @@ FILE_CACHE_PATH_ENV = os.getenv('LIT_FILE_CACHE_PATH', DEFAULT_FILE_CACHE_PATH)
 # )
 
 
+def _is_trusted_remote_url(url: str) -> bool:
+  """Returns True if `url` is an HTTPS URL under the trusted GCS prefix.
+
+  Enforces a strict allowlist on scheme, host, and path characters (rejecting
+  userinfo, ports, queries, fragments, percent-encoding, control characters,
+  empty segments, and '.' or '..' traversal segments).
+
+  Args:
+    url: The URL string to validate.
+
+  Returns:
+    True if `url` is an HTTPS URL under the trusted GCS prefix.
+  """
+  match = _TRUSTED_REMOTE_URL_RE.fullmatch(url)
+  if not match:
+    return False
+  segments = match.group(1).split('/')
+  return '.' not in segments and '..' not in segments
+
+
+def _validate_remote_url(url: str) -> None:
+  """Validates that an HTTP(S) URL points to the trusted GCS prefix."""
+  if not _is_trusted_remote_url(url):
+    raise ValueError(
+        f'Untrusted remote URL: {url!r}. Only HTTPS URLs under '
+        f'https://{_TRUSTED_URL_HOST}{_TRUSTED_URL_PATH_PREFIX} are allowed.'
+    )
+
+
 def _fetch_content(
     url: str,
     temp_file: BinaryIO,
@@ -60,7 +100,15 @@ def _fetch_content(
     use_default_progress_indicator: bool = True,
 ) -> None:
   """Fetches HTTP content and writes it to the provided file."""
-  head_response = _HTTP_SESSION.head(url, headers=headers, stream=True)
+  _validate_remote_url(url)
+  head_response = _HTTP_SESSION.head(
+      url, headers=headers, stream=True, allow_redirects=False
+  )
+  if 300 <= head_response.status_code < 400:
+    raise ValueError(
+        f'Unexpected redirect from {url} to '
+        f'{head_response.headers.get("Location")!r}'
+    )
   head_response.raise_for_status()
   content_length = head_response.headers.get('Content-Length')
   total = int(content_length) if content_length is not None else None
@@ -78,7 +126,14 @@ def _fetch_content(
   else:
     progress = None
 
-  get_response = _HTTP_SESSION.get(url=url, stream=True, headers=headers)
+  get_response = _HTTP_SESSION.get(
+      url=url, stream=True, headers=headers, allow_redirects=False
+  )
+  if 300 <= get_response.status_code < 400:
+    raise ValueError(
+        f'Unexpected redirect from {url} to '
+        f'{get_response.headers.get("Location")!r}'
+    )
   get_response.raise_for_status()
   for chunk in get_response.iter_content(chunk_size=1024):
     if chunk:
@@ -153,13 +208,24 @@ def _get_from_cache(
     progress_indicator: Optional[tqdm.tqdm] = None,
 ) -> str:
   """Downloads and returns the cache path to the content at the provided URL."""
+  parsed_url = urllib_parse.urlparse(url.strip())
+  is_http_url = parsed_url.scheme.lower() in ('http', 'https')
+  if is_http_url:
+    _validate_remote_url(url)
+
   # TODO(b/254110131): Update to use FILE_CACHE_PATH_FLAG.value once the
   # integration tests in the TODO above have been updated for compatibility.
   lit_cache_dir = os.path.expanduser(FILE_CACHE_PATH_ENV)
   headers = {'user-agent': f'lit_nlp; python/{sys.version.split()[0]}'}
   etag: Optional[str] = None
+  is_gfile = False
   url_to_download: str = url
   os.makedirs(lit_cache_dir, exist_ok=True)
+
+  # _get_from_cache only handles HTTP(S) URLs and non-local Google Files;
+  # local filesystem paths are handled directly in cached_path().
+  if not is_http_url and not is_gfile:
+    raise ValueError(f'Unsupported remote URL or missing file: {url!r}')
 
   # Attempt to get the ETag for this resource.
   if not local_files_only:
@@ -181,7 +247,13 @@ def _get_from_cache(
       # content is not in the cache, but use the original URL for the filename.
       # Otherwise, download from the original URL.
       if 300 <= head_response.status_code < 400:
-        url_to_download = str(head_response.headers['Location'])
+        location = head_response.headers.get('Location')
+        if not location:
+          raise ValueError(
+              f'Redirect response missing Location header for {url}'
+          )
+        url_to_download = urllib_parse.urljoin(url, str(location))
+        _validate_remote_url(url_to_download)
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
       pass  # etag is already None, url_to_download is already set.
 
@@ -245,7 +317,7 @@ def filename_fom_url(url: str, etag: Optional[str] = None) -> str:
 
 def is_remote(url_of_filepath: str) -> bool:
   """Check if a path represents a remote URL or non-local file."""
-  parsed = urllib_parse.urlparse(url_of_filepath)
+  parsed = urllib_parse.urlparse(url_of_filepath.strip())
   return parsed.scheme in ('http', 'https')
 
 

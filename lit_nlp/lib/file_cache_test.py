@@ -16,6 +16,7 @@
 import io
 import os
 import tarfile
+from unittest import mock
 import zipfile
 
 from absl.testing import absltest
@@ -214,6 +215,191 @@ class FileCacheTest(parameterized.TestCase):
     self.assertFalse(os.path.exists(os.path.join(archive_dir, 'escaped.txt')))
     expected_extracted = os.path.join(archive_dir, 'malicious-zip-extracted')
     self.assertFalse(os.path.exists(expected_extracted))
+
+  @parameterized.named_parameters(
+      ('http_loopback', 'http://127.0.0.1:58275/evil.tar.gz'),
+      ('http_metadata', 'http://169.254.169.254/latest/meta-data/'),
+      ('untrusted_host', 'https://attacker.example/evil.tar.gz'),
+      (
+          'unauthorized_port',
+          'https://storage.googleapis.com:8443/what-if-tool-resources/evil.tar.gz',
+      ),
+      (
+          'userinfo_override',
+          'https://storage.googleapis.com@attacker.example/what-if-tool-resources/evil.tar.gz',
+      ),
+      (
+          'empty_userinfo',
+          'https://@storage.googleapis.com/what-if-tool-resources/evil.tar.gz',
+      ),
+      (
+          'trailing_dot_host',
+          'https://storage.googleapis.com./what-if-tool-resources/evil.tar.gz',
+      ),
+      (
+          'other_bucket',
+          'https://storage.googleapis.com/other-bucket/evil.tar.gz',
+      ),
+      (
+          'prefix_confusion',
+          'https://storage.googleapis.com/what-if-tool-resources-evil/evil.tar.gz',
+      ),
+      (
+          'bucket_root',
+          'https://storage.googleapis.com/what-if-tool-resources/',
+      ),
+      (
+          'dot_segment_traversal',
+          'https://storage.googleapis.com/what-if-tool-resources/../other-bucket/evil.tar.gz',
+      ),
+      (
+          'single_dot_segment',
+          'https://storage.googleapis.com/what-if-tool-resources/./evil.tar.gz',
+      ),
+      (
+          'double_slash_path',
+          'https://storage.googleapis.com/what-if-tool-resources//evil.tar.gz',
+      ),
+      (
+          'trailing_slash',
+          'https://storage.googleapis.com/what-if-tool-resources/lit-models/',
+      ),
+      (
+          'percent_encoded_traversal',
+          'https://storage.googleapis.com/what-if-tool-resources/%2e%2e/other-bucket/evil.tar.gz',
+      ),
+      (
+          'double_encoded_traversal',
+          'https://storage.googleapis.com/what-if-tool-resources/%252e%252e/other-bucket/evil.tar.gz',
+      ),
+      (
+          'encoded_slash_traversal',
+          'https://storage.googleapis.com/what-if-tool-resources/a%2f..%2f..%2fother/evil.tar.gz',
+      ),
+      (
+          'query_string',
+          'https://storage.googleapis.com/what-if-tool-resources/evil.tar.gz?x=1',
+      ),
+      (
+          'fragment',
+          'https://storage.googleapis.com/what-if-tool-resources/evil.tar.gz#frag',
+      ),
+      (
+          'semicolon_params',
+          'https://storage.googleapis.com/what-if-tool-resources/evil.tar.gz;param=1',
+      ),
+      (
+          'encoded_query_delimiter',
+          'https://storage.googleapis.com/what-if-tool-resources/evil.tar.gz%3fx=1',
+      ),
+      (
+          'control_chars',
+          'https://storage.googleapis.com/what-if-tool-resources/evil.tar.gz\r\n',
+      ),
+      (
+          'leading_whitespace',
+          ' https://storage.googleapis.com/what-if-tool-resources/evil.tar.gz',
+      ),
+      (
+          'ipv6_loopback',
+          'https://[::1]/what-if-tool-resources/evil.tar.gz',
+      ),
+      ('file_scheme', 'file:///etc/passwd'),
+  )
+  def test_cached_path_rejects_untrusted_urls(self, url: str):
+    cache_dir = self.create_tempdir().full_path
+    with mock.patch.object(file_cache, 'FILE_CACHE_PATH_ENV', cache_dir):
+      with mock.patch.object(file_cache, '_HTTP_SESSION') as mock_session:
+        with self.assertRaisesRegex(
+            ValueError,
+            'Untrusted remote URL|Unable to parse as URL or local path|'
+            'Unsupported remote URL',
+        ):
+          file_cache.cached_path(url, extract_compressed_file=True)
+        mock_session.head.assert_not_called()
+        mock_session.get.assert_not_called()
+
+  def test_cached_path_allows_local_file(self):
+    temp_dir = self.create_tempdir().full_path
+    local_file = os.path.join(temp_dir, 'model.bin')
+    with open(local_file, 'wb') as f:
+      f.write(b'local-data')
+    with mock.patch.object(file_cache, '_HTTP_SESSION') as mock_session:
+      resolved = file_cache.cached_path(local_file)
+      mock_session.head.assert_not_called()
+      mock_session.get.assert_not_called()
+    self.assertEqual(resolved, local_file)
+
+  @parameterized.named_parameters(
+      ('metadata_ip', 'http://169.254.169.254/latest/meta-data/'),
+      ('external_host', 'https://attacker.example/evil.tar.gz'),
+      ('relative_escape', '/other-bucket/evil.tar.gz'),
+  )
+  def test_cached_path_rejects_untrusted_redirect(self, location: str):
+    cache_dir = self.create_tempdir().full_path
+    trusted_url = (
+        'https://storage.googleapis.com/what-if-tool-resources/lit-models/'
+        'sst2_tiny.tar.gz'
+    )
+    redirect_resp = mock.MagicMock(
+        status_code=302,
+        headers={'ETag': '"etag-1"', 'Location': location},
+    )
+    with mock.patch.object(file_cache, 'FILE_CACHE_PATH_ENV', cache_dir):
+      with mock.patch.object(file_cache, '_HTTP_SESSION') as mock_session:
+        mock_session.head.return_value = redirect_resp
+        with self.assertRaisesRegex(ValueError, 'Untrusted remote URL'):
+          file_cache.cached_path(trusted_url, extract_compressed_file=True)
+        mock_session.get.assert_not_called()
+
+  def test_fetch_content_blocks_redirects(self):
+    trusted_url = (
+        'https://storage.googleapis.com/what-if-tool-resources/lit-models/'
+        'test.bin'
+    )
+    head_ok = mock.MagicMock(
+        status_code=200,
+        headers={'Content-Length': '4'},
+    )
+    get_redirect = mock.MagicMock(
+        status_code=302,
+        headers={'Location': 'http://169.254.169.254/latest/meta-data/'},
+    )
+    buf = io.BytesIO()
+    with mock.patch.object(file_cache, '_HTTP_SESSION') as mock_session:
+      mock_session.head.return_value = head_ok
+      mock_session.get.return_value = get_redirect
+      with self.assertRaisesRegex(ValueError, 'Unexpected redirect'):
+        file_cache._fetch_content(
+            trusted_url, buf, headers={}, use_default_progress_indicator=False
+        )
+      mock_session.head.assert_called_once_with(
+          trusted_url, headers={}, stream=True, allow_redirects=False
+      )
+      mock_session.get.assert_called_once_with(
+          url=trusted_url, stream=True, headers={}, allow_redirects=False
+      )
+
+  def test_cached_path_allows_trusted_url_download(self):
+    cache_dir = self.create_tempdir().full_path
+    trusted_url = (
+        'https://storage.googleapis.com/what-if-tool-resources/lit-models/'
+        'test.bin'
+    )
+    head_ok = mock.MagicMock(
+        status_code=200,
+        headers={'ETag': '"etag-1"', 'Content-Length': '4'},
+    )
+    get_ok = mock.MagicMock(status_code=200)
+    get_ok.iter_content.return_value = [b'data']
+    with mock.patch.object(file_cache, 'FILE_CACHE_PATH_ENV', cache_dir):
+      with mock.patch.object(file_cache, '_HTTP_SESSION') as mock_session:
+        mock_session.head.return_value = head_ok
+        mock_session.get.return_value = get_ok
+        result_path = file_cache.cached_path(trusted_url)
+    self.assertTrue(os.path.isfile(result_path))
+    with open(result_path, 'rb') as f:
+      self.assertEqual(f.read(), b'data')
 
   # TODO(b/285157349, b/254110131): Add UT/ITs for file_cache.cached_path().
   # Conditions should include:

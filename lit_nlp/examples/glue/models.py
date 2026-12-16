@@ -8,6 +8,7 @@ import os
 import re
 import threading
 from typing import Any, Optional
+from urllib import parse as urllib_parse
 
 import attr
 from lit_nlp.api import model as lit_model
@@ -115,9 +116,14 @@ class GlueModel(lit_model.BatchedModel):
     """Load model. Can be overridden for testing."""
     # Normally path is a directory; if it's an archive file, download and
     # extract to the transformers cache.
-    if model_name_or_path.endswith(".tar.gz"):
+    if (
+        is_tar_gz := model_name_or_path.endswith(".tar.gz")
+    ) or urllib_parse.urlparse(model_name_or_path.strip()).scheme.lower() in (
+        "http",
+        "https",
+    ):
       model_name_or_path = file_cache.cached_path(
-          model_name_or_path, extract_compressed_file=True
+          model_name_or_path, extract_compressed_file=is_tar_gz
       )
 
     self.tokenizer = transformers.AutoTokenizer.from_pretrained(

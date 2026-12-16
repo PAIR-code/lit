@@ -1,9 +1,12 @@
 """Tests for lit_nlp.examples.models.glue_models."""
 
+from unittest import mock
+
 from absl.testing import absltest
 from absl.testing import parameterized
 import attr
 from lit_nlp.examples.glue import models as glue_models
+from lit_nlp.lib import file_cache
 import numpy as np
 
 
@@ -257,6 +260,22 @@ class GlueModelsTest(parameterized.TestCase):
         [[1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0], [1, 1, 1, 1]],
     ]
     np.testing.assert_almost_equal(result, target)
+
+  @parameterized.named_parameters(
+      ("http_tar_gz", "http://127.0.0.1:58275/evil.tar.gz"),
+      ("http_no_ext", "http://169.254.169.254/latest/meta-data/"),
+      ("untrusted_https", "https://attacker.example/model"),
+      (
+          "other_gcs_bucket",
+          "https://storage.googleapis.com/other-bucket/evil.tar.gz",
+      ),
+  )
+  def test_glue_model_rejects_untrusted_urls(self, url: str):
+    with mock.patch.object(file_cache, "_HTTP_SESSION") as mock_session:
+      with self.assertRaisesRegex(ValueError, "Untrusted remote URL"):
+        glue_models.SST2Model(model_name_or_path=url)
+      mock_session.head.assert_not_called()
+      mock_session.get.assert_not_called()
 
 
 if __name__ == "__main__":
