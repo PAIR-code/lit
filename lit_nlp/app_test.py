@@ -14,7 +14,6 @@
 # ==============================================================================
 
 import io
-import json
 from typing import Optional
 from unittest import mock
 
@@ -56,25 +55,10 @@ class AppTest(absltest.TestCase):
     self.assertNotIn('/create_dataset', app._wsgi_app._handlers)
     self.assertFalse(hasattr(app, '_create_dataset'))
 
-  def test_create_model_blocked_in_demo_mode(self):
-    app = self._make_app(demo_mode=True)
-    result = app._create_model(
-        data={'config': {'new_name': 'new_model'}},
-        model_name='test_model',
-    )
-    self.assertIsNone(result)
-    self.assertNotIn('new_model', app._models)
-
-  def test_create_model_succeeds_when_not_demo_mode(self):
+  def test_create_model_endpoint_removed(self):
     app = self._make_app(demo_mode=False)
-    result = app._create_model(
-        data={'config': {'new_name': 'new_model'}},
-        model_name='test_model',
-    )
-    self.assertIsNotNone(result)
-    _, new_names = result
-    self.assertEqual(new_names, ['new_model'])
-    self.assertIn('new_model', app._models)
+    self.assertNotIn('/create_model', app._wsgi_app._handlers)
+    self.assertFalse(hasattr(app, '_create_model'))
 
   def _call_wsgi(
       self,
@@ -116,14 +100,12 @@ class AppTest(absltest.TestCase):
 
   def test_make_handler_blocks_csrf_and_requires_json(self):
     app = self._make_app(demo_mode=False)
-    payload = json.dumps({'config': {'new_name': 'pwn_model'}}).encode('utf-8')
 
     status, _, _ = self._call_wsgi(
         app,
-        '/create_model',
+        '/get_info',
         method='POST',
-        query_string='model_name=test_model',
-        body=payload,
+        body=b'{}',
         content_type='text/plain;charset=UTF-8',
         headers={
             'Origin': 'http://attacker.example',
@@ -131,33 +113,27 @@ class AppTest(absltest.TestCase):
         },
     )
     self.assertEqual(status, 403)
-    self.assertNotIn('pwn_model', app._models)
 
     status, _, _ = self._call_wsgi(
         app,
-        '/create_model',
+        '/get_info',
         method='POST',
-        query_string='model_name=test_model',
-        body=payload,
+        body=b'{}',
         content_type='text/plain',
     )
     self.assertEqual(status, 415)
-    self.assertNotIn('pwn_model', app._models)
 
     status, _, _ = self._call_wsgi(
         app,
-        '/create_model',
+        '/get_info',
         method='POST',
-        query_string='model_name=test_model',
-        body=payload,
+        body=b'{}',
         content_type='application/x-www-form-urlencoded',
     )
     self.assertEqual(status, 415)
-    self.assertNotIn('pwn_model', app._models)
 
   def test_make_handler_blocks_cross_origin_even_with_json(self):
     app = self._make_app(demo_mode=False)
-    payload = json.dumps({'config': {'new_name': 'pwn_model'}}).encode('utf-8')
 
     for headers in [
         {'Origin': 'http://attacker.example', 'Sec-Fetch-Site': 'cross-site'},
@@ -168,32 +144,24 @@ class AppTest(absltest.TestCase):
     ]:
       status, _, _ = self._call_wsgi(
           app,
-          '/create_model',
+          '/get_info',
           method='POST',
-          query_string='model_name=test_model',
-          body=payload,
+          body=b'{}',
           content_type='application/json',
           headers=headers,
       )
       self.assertEqual(status, 403)
-      self.assertNotIn('pwn_model', app._models)
 
   def test_make_handler_blocks_non_post_and_preflight(self):
     app = self._make_app(demo_mode=False)
 
-    status, _, _ = self._call_wsgi(
-        app,
-        '/create_model',
-        method='GET',
-        query_string='model_name=test_model',
-    )
+    status, _, _ = self._call_wsgi(app, '/get_info', method='GET')
     self.assertEqual(status, 405)
 
     status, resp_headers, _ = self._call_wsgi(
         app,
-        '/create_model',
+        '/get_info',
         method='OPTIONS',
-        query_string='model_name=test_model',
         headers={
             'Origin': 'http://attacker.example',
             'Access-Control-Request-Method': 'POST',
@@ -209,12 +177,9 @@ class AppTest(absltest.TestCase):
 
     status, _, _ = self._call_wsgi(
         app,
-        '/create_model',
+        '/get_info',
         method='POST',
-        query_string='model_name=test_model',
-        body=json.dumps({'config': {'new_name': 'same_origin_model'}}).encode(
-            'utf-8'
-        ),
+        body=b'{}',
         content_type='application/json; charset=utf-8',
         headers={
             'Origin': 'http://127.0.0.1:5432',
@@ -222,20 +187,15 @@ class AppTest(absltest.TestCase):
         },
     )
     self.assertEqual(status, 200)
-    self.assertIn('same_origin_model', app._models)
 
     status, _, _ = self._call_wsgi(
         app,
-        '/create_model',
+        '/get_info',
         method='POST',
-        query_string='model_name=test_model',
-        body=json.dumps({'config': {'new_name': 'remote_model'}}).encode(
-            'utf-8'
-        ),
+        body=b'{}',
         content_type='application/json',
     )
     self.assertEqual(status, 200)
-    self.assertIn('remote_model', app._models)
 
     status, _, _ = self._call_wsgi(
         app,

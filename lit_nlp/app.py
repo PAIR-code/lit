@@ -17,12 +17,11 @@
 import collections
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import functools
-import inspect
 import math
 import os
 import random
 import threading
-from typing import Any, Optional, TypedDict, Union, cast, get_type_hints
+from typing import Any, Optional, TypedDict, Union
 import urllib.parse
 
 from absl import logging
@@ -455,115 +454,6 @@ class LitApp(object):
     if not dataset_name:
       raise ValueError('Must provide a "dataset_name" to get examples.')
     return list(self._datasets[dataset_name].indexed_examples)
-
-  def _create_model(
-      self, data: types.JsonDict, model_name: Optional[str] = None, **unused_kw
-  ):
-    """Create a model, updating and returning the metadata.
-
-    LIT supports two types of model loaders:
-
-    *   Single-model loaders that return an instance of `lit_model.Model`; and
-    *   Multiple-model loaders that return a `Mapping[str, lit_model.Model]`.
-
-    Multiple-model loaders are primarily used for LLM use cases, such as the
-    Prompt Debugging example, where LIT needs to access the generation,
-    tokenization, and salience computation features of a model separately, and
-    thus initializes one lit_model.Model wrapper for each of these purposes.
-    Note that the `Callable` associated with a given Multiple-model
-    `ModelLoader` must take `new_name` parameter as it is assumed that this
-    `Callable` will initialize multiple LIT Model wrappers for different
-    functions performed by a shared model, such as the generate, tokenize, and
-    salience functions of an LLM for prompt debugging use cases.
-
-    Single-model loaders are used in most other use cases, such as
-    classification and regression tasks where the prediction is more stable.
-
-    Args:
-      data: the JSON payload provided in the request.
-      model_name: the model intializer to use, a key of LitApp._model_loaders.
-
-    Returns:
-      A tuple containing the updated LitApp metadata and the name of the models
-      that were added, or None if in demo mode.
-
-    Raises:
-      ValueError: If any of the following are missing: model_name, the config,
-        or a value for new_name in the config; if there is not a model loader
-        configured for the provided model_name; or if there is a name collision
-        with one of the models returned by a multiple-model loader.
-    """
-    if self._demo_mode:
-      logging.warning('Attempted to create a model in demo mode.')
-      return None
-
-    if model_name is None:
-      raise ValueError('No base model specified.')
-
-    if (loader_info := self._model_loaders.get(model_name)) is None:
-      raise ValueError(
-          f'No loader information (Cls + init_spec) found for {model_name}'
-      )
-
-    config: Optional[dict[str, Any]] = data.get('config')
-    if config is None:
-      raise ValueError('No config specified.')
-
-    new_name: Optional[str] = config.pop('new_name', None)
-    if not new_name:
-      raise ValueError('No name provided for the new model.')
-
-    model_initializer, model_init_spec = loader_info
-
-    if model_init_spec is not None:
-      initializer_name = getattr(
-          model_initializer, '__name__', repr(model_initializer)
-      )
-      utils.validate_config_against_spec(
-          config,
-          model_init_spec,
-          f'{model_name} ({initializer_name})',
-          raise_for_unsupported=True,
-      )
-
-    return_type = lit_model.Model
-
-    if inspect.isfunction(model_initializer):
-      return_type = get_type_hints(model_initializer)['return']
-
-    if Mapping in return_type.__mro__:
-      model_initializer = cast(MultipleModelLoader, model_initializer)
-      new_models = model_initializer(new_name=new_name, **config)
-      new_model_names: list[str] = list(new_models.keys())
-      model_name_collisions = [
-          model_name
-          for model_name in new_model_names
-          if model_name in self._models
-      ]
-      if model_name_collisions:
-        raise ValueError(f'Model(s) already exist: {model_name_collisions}.')
-
-      for model_name, model_instance in new_models.items():
-        self._models[model_name] = caching.CachingModelWrapper(
-            model_instance, model_name, **self._caching_model_wrapper_kw
-        )
-    else:
-      if new_name in self._models:
-        return (self._info, new_name)  # Return the existing model
-
-      new_model_names: list[str] = [new_name]
-      model_initializer = cast(SingleModelLoader, model_initializer)
-      new_model = model_initializer(**config)
-      self._models[new_name] = caching.CachingModelWrapper(
-          new_model, new_name, **self._caching_model_wrapper_kw
-      )
-
-    empty_dataset = lit_dataset.NoneDataset(self._models)
-    self._datasets[_EMPTY_DATASET_KEY] = lit_dataset.IndexedDataset(
-        base=self._run_annotators(empty_dataset), id_fn=caching.input_hash
-    )
-    self._info = self._build_metadata()
-    return (self._info, new_model_names)
 
   def _get_generated(
       self,
@@ -1086,7 +976,6 @@ class LitApp(object):
         '/get_info': self._get_info,
         # Dataset-related endpoints.
         '/get_dataset': self._get_dataset,
-        '/create_model': self._create_model,
         '/get_generated': self._get_generated,
         '/save_datapoints': self._save_datapoints,
         '/load_datapoints': self._load_datapoints,

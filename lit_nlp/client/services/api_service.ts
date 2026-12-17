@@ -68,24 +68,6 @@ export class ApiService extends LitService {
   }
 
   /**
-   * Request the server to create a new model.
-   * Loads the model on the backend.
-   * Returns (updated metadata, name of just-loaded model)
-   * @param model name of (base) model to dispatch to load()
-   * @param config a dictionary continaing the values for parameterizing the
-   *    initialization of the Model. The keys of this dictionary should align
-   *    with and satisfy the requirements of the `Model.init_spec()`.
-   */
-  async createModel(model: string, config: CallConfig):
-      Promise<[LitMetadata, string[]]> {
-    const loadMessage = 'Loading new model';
-    return this.queryServer(
-        '/create_model',
-        {'model_name': model},
-        [], loadMessage, config);
-  }
-
-  /**
    * Send a request to the server to get dataset info.
    */
   async getInfo(): Promise<LitMetadata> {
