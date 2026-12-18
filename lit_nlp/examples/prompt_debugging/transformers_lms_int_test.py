@@ -38,16 +38,15 @@ def _get_text_mean_embeddings(
 class TransformersLMSGeneration(parameterized.TestCase):
   """Test that model classes can predict."""
 
+  # TODO(lit-dev): Restore the PyTorch cases in both tests below once
+  # gpt2-pt.tar.gz in the lit-models bucket is re-saved in the zipfile
+  # checkpoint format. torch.load(weights_only=True) rejects the current
+  # pre-1.6 file.
   @parameterized.named_parameters(
       dict(
           testcase_name="tensorflow_framework",
           framework=transformers_lms.MLFramework.TF.value,
           model_path="https://storage.googleapis.com/what-if-tool-resources/lit-models/gpt2.tar.gz",
-      ),
-      dict(
-          testcase_name="pytorch_framework",
-          framework=transformers_lms.MLFramework.PT.value,
-          model_path="https://storage.googleapis.com/what-if-tool-resources/lit-models/gpt2-pt.tar.gz",
       ),
   )
   def test_gpt2_generation_output(self, framework, model_path):
@@ -93,11 +92,6 @@ class TransformersLMSGeneration(parameterized.TestCase):
           testcase_name="tensorflow_framework",
           framework=transformers_lms.MLFramework.TF.value,
           model_path="https://storage.googleapis.com/what-if-tool-resources/lit-models/gpt2.tar.gz",
-      ),
-      dict(
-          testcase_name="pytorch_framework",
-          framework=transformers_lms.MLFramework.PT.value,
-          model_path="https://storage.googleapis.com/what-if-tool-resources/lit-models/gpt2-pt.tar.gz",
       ),
   )
   def test_gpt2_batched_generation_has_correct_input_and_output_token_lengths(

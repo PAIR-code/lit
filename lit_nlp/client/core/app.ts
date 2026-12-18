@@ -147,7 +147,7 @@ export class LitApp {
     const apiService = new ApiService(statusService);
     const modulesService = new ModulesService();
     const urlService = new UrlService(apiService);
-    const appState = new AppState(apiService, statusService);
+    const appState = new AppState(apiService);
     const selectionService = new SelectionService(appState);
     const pinnedSelectionService = new SelectionService(appState);
     const sliceService = new SliceService(selectionService, appState);

@@ -35,17 +35,13 @@ import {classMap} from 'lit/directives/class-map.js';
 import {action, computed, makeObservable, observable} from 'mobx';
 
 import {styles as sharedStyles} from '../lib/shared_styles.css';
-import {StringLitType} from '../lib/lit_types';
-import {type CallConfig, datasetDisplayName, LitTabGroupLayout, NONE_DS_DICT_KEY, type Spec} from '../lib/types';
-import {getTemplateStringFromMarkdown, validateCallConfig} from '../lib/utils';
-import {LitInputField} from '../elements/lit_input_field';
+import {datasetDisplayName, LitTabGroupLayout, NONE_DS_DICT_KEY} from '../lib/types';
+import {getTemplateStringFromMarkdown} from '../lib/utils';
 import {resolveModuleConfig} from '../services/modules_service';
-import {ApiService, AppState, SettingsService} from '../services/services';
+import {AppState, SettingsService} from '../services/services';
 
 import {app} from './app';
 import {styles} from './global_settings.css';
-
-type EventHandler = (e: Event) => void;
 
 /**
  * Names of available settings tabs.
@@ -60,18 +56,6 @@ const SELECTED_TXT = 'Selected';
 const COMPATIBLE_TXT = 'Compatible';
 const INCOMPATIBLE_TXT = 'Incompatible';
 
-const NEW_NAME_FIELD = 'new_name';
-const NEW_NAME_SPEC: Spec = {[NEW_NAME_FIELD]: new StringLitType()};
-const LOAD_DISABLED_TXT = 'Provide a value for "new_name" to load';
-
-function initializeCallConfig(spec: Spec): CallConfig {
-  const config: CallConfig = {};
-  for (const [key, litType] of Object.entries(spec)) {
-    if (litType.default != null) {config[key] = litType.default;}
-  }
-  return config;
-}
-
 /**
  * The global settings menu
  */
@@ -82,7 +66,6 @@ export class GlobalSettingsComponent extends MobxLitElement {
   static override get styles() {
     return [sharedStyles, styles];
   }
-  private readonly apiService = app.getService(ApiService);
   private readonly appState = app.getService(AppState);
   private readonly settingsService = app.getService(SettingsService);
 
@@ -90,7 +73,6 @@ export class GlobalSettingsComponent extends MobxLitElement {
   @observable private selectedLayout = '';
   @observable private readonly modelCheckboxValues = new Map<string, boolean>();
   @observable selectedTab: TabName = 'Models';
-  @observable private status?: string = undefined;
 
   // TODO(b/207137261): Determine if datapointsStatus, modelStatus,
   // pathForDatapoints, and pathForModel are still necessary/how to use convey
@@ -104,27 +86,6 @@ export class GlobalSettingsComponent extends MobxLitElement {
   @observable private readonly openModelKeys: Set<string> = new Set();
   @observable private readonly openDatasetKeys: Set<string> = new Set();
   @observable private readonly openLayoutKeys: Set<string> = new Set();
-
-  @observable private datasetToLoad?: string = undefined;
-  @observable private modelToLoad?: string = undefined;
-  @observable private loadingCallConfig: CallConfig = {};
-  @observable private missingCallConfigFields: string[] = [];
-
-  @computed get loadableDatasets(): string[] {
-    const {datasets} = this.appState.metadata.initSpecs;
-    const loadable = Object.entries(datasets)
-        .filter(([, spec]) => spec != null)
-        .map(([name, ]) => name);
-    return loadable;
-  }
-
-  @computed get loadableModels(): string[] {
-    const {models} = this.appState.metadata.initSpecs;
-    const loadable = Object.entries(models)
-        .filter(([, spec]) => spec != null)
-        .map(([name, ]) => name);
-    return loadable;
-  }
 
   @computed get selectedModels() {
     const modelEntries = [...this.modelCheckboxValues.entries()];
@@ -156,23 +117,6 @@ export class GlobalSettingsComponent extends MobxLitElement {
     this.initializeLocalState();
     this.requestUpdate();
     this.isOpen = true;
-    this.resetLoadingCallConfig();
-  }
-
-  private resetLoadingCallConfig() {
-    let spec;
-
-    if (this.selectedTab === 'Dataset') {
-      const name = this.datasetToLoad || this.loadableDatasets[0];
-      spec = this.appState.metadata.initSpecs.datasets[name];
-    } else if (this.selectedTab === 'Models') {
-      const name = this.modelToLoad || this.loadableModels[0];
-      spec = this.appState.metadata.initSpecs.models[name];
-    }
-
-    if (spec != null) {
-      this.loadingCallConfig = initializeCallConfig(spec);
-    }
   }
 
   /**
@@ -253,7 +197,6 @@ export class GlobalSettingsComponent extends MobxLitElement {
     const renderTab = (tab: TabName) => {
       const click = () => {
         this.selectedTab = tab;
-        this.resetLoadingCallConfig();
       };
       const classes = classMap({
         'tab': true,
@@ -317,10 +260,6 @@ export class GlobalSettingsComponent extends MobxLitElement {
             ${datasetDisplayName(this.selectedDataset)}
           </span>
         </div>
-      </div>
-      <div class="status-area">
-        ${this.status}
-        ${this.status != null ? 'See error in lower left corner.' : ''}
       </div>
       <div> ${this.renderButtons(noModelsSelected, datasetValid)} </div>
     </div>
@@ -451,67 +390,8 @@ export class GlobalSettingsComponent extends MobxLitElement {
     const configListHTML = availableModels.map(name => renderModelSelect(name));
     const buttonsHTML = html`${this.nextPrevButton('Dataset', true)}`;
 
-    const loaderModel = this.modelToLoad || this.loadableModels[0];
-    const loaderSpec = this.appState.metadata.initSpecs.models[loaderModel];
-
-    const selectModel = (e: Event) => {
-      this.modelToLoad = (e.target as HTMLSelectElement).value;
-      const initSpec =
-          this.appState.metadata.initSpecs.models[this.modelToLoad];
-      if (initSpec != null) {
-        this.loadingCallConfig = initializeCallConfig(initSpec);
-      }
-    };
-
-    const loadModel = async () => {
-      this.missingCallConfigFields = validateCallConfig(
-        this.loadingCallConfig, loaderSpec);
-      this.status = this.missingCallConfigFields.length ?
-          "Missing required model initialization parameters." : undefined;
-
-      if (this.missingCallConfigFields.length) return;
-
-      this.status = undefined;
-      let newInfo;
-
-      try {
-        newInfo = await this.apiService.createModel(
-            loaderModel, this.loadingCallConfig);
-      } catch {
-        this.status = 'Unable to load model.';
-      }
-
-      if (newInfo == null) {return;}
-
-
-      // TODO(b/270268760): Adding a model via the UI is profoundly slow for
-      // LLM use cases due to adding modelNames to the AppState.currentModels,
-      // which fetches preds for the entire dataset at once. Doing this on
-      // demand would dramatically improve performance and allow adding
-      // modelNames to the AppState.currentModels
-      const [metadata, /* modelNames */] = newInfo;
-      if (loaderSpec != null) {
-        this.loadingCallConfig = initializeCallConfig(loaderSpec);
-      }
-      this.appState.metadata = metadata;
-      this.resetLoadingCallConfig();
-      this.initializeLocalState();
-    };
-
-    const hideLoadingControls = this.appState.metadata.demoMode ||
-                                loaderModel == null || loaderSpec == null;
-    const loadingControls = hideLoadingControls ?
-        html`` : this.renderLoader(
-          'Model',
-          this.loadableModels,
-          loaderModel,
-          loaderSpec,
-          selectModel,
-          loadModel
-        );
-
     return this.renderConfigPage(
-        'Models', MODEL_DESC, configListHTML, buttonsHTML, loadingControls);
+        'Models', MODEL_DESC, configListHTML, buttonsHTML);
   }
 
   /** Render the datasets page content. */
@@ -625,152 +505,8 @@ export class GlobalSettingsComponent extends MobxLitElement {
     //       `datapoint${datapoints.length === 1 ? '' : 's'} from `+
     //       `${this.pathForDatapoints}`;
     // };
-    const loaderDataset = this.datasetToLoad || this.loadableDatasets[0];
-    const loaderSpec = this.appState.metadata.initSpecs.datasets[loaderDataset];
-
-    const selectDataset = (e: Event) => {
-      this.datasetToLoad = (e.target as HTMLSelectElement).value;
-      const initSpec =
-          this.appState.metadata.initSpecs.datasets[this.datasetToLoad];
-      if (initSpec != null) {
-        this.loadingCallConfig = initializeCallConfig(initSpec);
-      }
-    };
-
-    const loadDataset = async () => {
-      this.missingCallConfigFields = validateCallConfig(
-        this.loadingCallConfig, loaderSpec);
-      this.status = this.missingCallConfigFields.length ?
-          "Missing required dataset initialization parameters." : undefined;
-
-      if (this.missingCallConfigFields.length) return;
-
-      let newInfo;
-
-      try {
-        newInfo = await this.apiService.createDataset(
-          loaderDataset, this.loadingCallConfig);
-      } catch {
-        this.status = 'Unable to load dataset';
-      }
-
-      if (newInfo == null) {return;}
-      const [metadata, datasetName] = newInfo;
-      if (loaderSpec != null) {
-        this.loadingCallConfig = initializeCallConfig(loaderSpec);
-      }
-      this.appState.metadata = metadata;
-      this.selectedDataset = datasetName;
-    };
-
-    const hideLoadingControls = this.appState.metadata.demoMode ||
-                                loaderDataset == null || loaderSpec == null;
-    const loadingControls = hideLoadingControls ?
-        html`` : this.renderLoader(
-          'Dataset',
-          this.loadableDatasets,
-          loaderDataset,
-          loaderSpec,
-          selectDataset,
-          loadDataset
-        );
-
     return this.renderConfigPage(
-        'Dataset', DATASET_DESC, configListHTML, buttonsHTML, loadingControls);
-  }
-
-  /**
-   * Renders the UI for loading a Dataset or Model based on its `init_spec()`.
-   *
-   * @param panel The type of component that will be loaded, either 'Dataset' or
-   *    'Model'.
-   * @param options The list of components of the type indicated by `panel` that
-   *    are loadable, i.e., they provide a non-`null` `init_spec()`.
-   * @param selectedOption The name of the component to load.
-   * @param spec The `init_spec()` associated with the selected component.
-   * @param select A callback function for updating the application state when
-   *    the user changes the selected component in the drop-down list. Note that
-   *    `this.loadingCallConfig` will always be cleared before the select
-   *    function is called.
-   * @param load A callback function for telling the LIT server to load a new
-   *    instance of the selected component given the configured parameters.
-   */
-  private renderLoader(
-      panel: string,
-      options: string[],
-      selectedOption: string,
-      spec: Spec,
-      select: EventHandler,
-      load: EventHandler
-  ) {
-    const disableReset =
-        Object.entries(this.loadingCallConfig)
-          .map(([name, value]) =>
-              name === NEW_NAME_FIELD ? !value : spec[name]?.default === value)
-          .reduce((a, b) => a && b, true);
-    const disableSubmit = !this.loadingCallConfig[NEW_NAME_FIELD];
-    const aggregateSpec: Spec = {...NEW_NAME_SPEC, ...spec};
-    const specEntries = Object.entries(aggregateSpec);
-    const reset = () => {this.resetLoadingCallConfig();};
-    const selectionChanged = (e: Event) => {select(e);};
-
-    const configInputs = specEntries.length ?
-      Object.entries(aggregateSpec).map(([fieldName, fieldType]) => {
-        const value = this.loadingCallConfig[fieldName];
-        const updateConfig = (e: Event) => {
-          const {value} = e.target as LitInputField;
-          this.loadingCallConfig[fieldName] = value;
-        };
-
-        const fieldClasses = classMap({
-          'missing': this.missingCallConfigFields.includes(fieldName),
-          'option-entry': true
-        });
-
-        // TODO(b/277252824): Wrap <label> elements in a LitTooltip describing
-        // what that feature does.
-        return html`<div class=${fieldClasses}>
-          <label>${fieldName}:</label>
-          <lit-input-field @change=${updateConfig} .type=${fieldType}
-            .value=${value} fill-container>
-          </lit-input-field>
-        </div>`;
-      }) :
-      `${panel} '${selectedOption}' does not support configurable loading.`;
-
-    return html`<div class="model-dataset-loading">
-      <div class="header">Load a new ${panel.toLowerCase()}</div>
-      <div class="controls">
-        <div class="selector">
-          <label for="model-dataset-select">
-            Select a base ${panel.toLowerCase()}
-          </label>
-          <select class="dropdown"
-            id="model-dataset-select" name="model-dataset-select"
-            @change=${selectionChanged} value=${selectedOption}>
-            ${options.map(name =>
-              html`<option value=${name} ?selected=${name === selectedOption}>
-                ${name}
-              </option>`
-            )}
-          </select>
-        </div>
-        <div class="options">${configInputs}</div>
-        <div class="actions">
-          <lit-tooltip tooltipPosition="left"
-                      content=${disableSubmit ? LOAD_DISABLED_TXT : ''}>
-            <button class="filled-button" slot="tooltip-anchor" @click=${load}
-                    ?disabled=${disableSubmit}>
-              Load ${panel}
-            </button>
-          </lit-tooltip>
-          <button class="hairline-button" @click=${reset}
-                  ?disabled=${disableReset}>
-            Reset
-          </button>
-        </div>
-      </div>
-    </div>`;
+        'Dataset', DATASET_DESC, configListHTML, buttonsHTML);
   }
 
   renderLayoutConfig() {
@@ -949,7 +685,6 @@ export class GlobalSettingsComponent extends MobxLitElement {
     });
     const onClick = () => {
       this.selectedTab = tab;
-      this.resetLoadingCallConfig();
     };
     // clang-format off
     return html`
@@ -963,14 +698,13 @@ export class GlobalSettingsComponent extends MobxLitElement {
 
   private renderConfigPage(
       title: TabName, description: string, configListHTML: TemplateResult[],
-      buttonsHTML: TemplateResult, extraLineHTML?: TemplateResult) {
+      buttonsHTML: TemplateResult) {
     return html`
       <div class="config-title">${title}</div>
       <div class="description"> ${description} </div>
       <div class="config-list">
         ${configListHTML}
       </div>
-      ${extraLineHTML}
       <div class='prev-next-buttons'>${buttonsHTML} </div>
     `;
   }

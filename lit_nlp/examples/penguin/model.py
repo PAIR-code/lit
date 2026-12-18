@@ -1,6 +1,9 @@
 """🐧 TensorFlow Keras model for the Penguin dataset."""
 
 import os
+import posixpath
+from urllib import parse as urllib_parse
+import zipfile
 
 from lit_nlp.api import model as lit_model
 from lit_nlp.api import types as lit_types
@@ -12,14 +15,66 @@ import tf_keras as keras
 os.environ['TF_USE_LEGACY_KERAS'] = '1'
 
 _VOCABS = penguin_data.VOCABS
+_TRUSTED_URL_HOST = 'storage.googleapis.com'
+_TRUSTED_URL_PATH_PREFIX = '/what-if-tool-resources/'
+
+
+def _is_trusted_remote_url(path: str) -> bool:
+  """Returns True if `path` is an HTTPS URL under the trusted GCS prefix."""
+  parsed = urllib_parse.urlparse(path.strip())
+  if parsed.scheme.lower() != 'https':
+    return False
+  if parsed.username or parsed.password or parsed.port is not None:
+    return False
+  if parsed.params or parsed.query or parsed.fragment:
+    return False
+  if (parsed.hostname or '').lower() != _TRUSTED_URL_HOST:
+    return False
+  unquoted_path = urllib_parse.unquote(parsed.path)
+  if '\\' in unquoted_path or '?' in unquoted_path or '#' in unquoted_path:
+    return False
+  if '..' in unquoted_path.split('/'):
+    return False
+  normalized_path = posixpath.normpath(unquoted_path)
+  return normalized_path.startswith(_TRUSTED_URL_PATH_PREFIX)
+
+
+def _validate_model_path(path: str) -> bool:
+  """Validates `path` and returns True if it is a trusted remote URL."""
+  parsed = urllib_parse.urlparse(path.strip())
+  if parsed.scheme:
+    if not _is_trusted_remote_url(path):
+      raise ValueError(
+          f'Untrusted model URL: {path!r}. Only HTTPS URLs under '
+          f'https://{_TRUSTED_URL_HOST}{_TRUSTED_URL_PATH_PREFIX} are '
+          'allowed.'
+      )
+    return True
+  return False
 
 
 class PenguinModel(lit_model.BatchedModel):
   """TensorFlow Keras model for penguin classification."""
 
   def __init__(self, path: str):
-    path = file_cache.cached_path(path)
-    self.model = keras.models.load_model(path)
+    is_trusted_url = _validate_model_path(path)
+    local_path = file_cache.cached_path(path)
+    is_keras_v3 = (
+        os.path.isfile(local_path)
+        and local_path.endswith('.keras')
+        and zipfile.is_zipfile(local_path)
+    )
+    is_saved_model = os.path.isdir(local_path)
+    if not (is_keras_v3 or is_saved_model or is_trusted_url):
+      raise ValueError(
+          f'Unsupported or unsafe model format at {path!r}. Legacy HDF5 '
+          '(.h5) models are rejected unless loaded from a trusted URL; use '
+          "'.keras' or SavedModel format instead."
+      )
+    with keras.saving.serialization_lib.SafeModeScope(safe_mode=True):
+      self.model = keras.models.load_model(
+          local_path, compile=False, safe_mode=True
+      )
     # Feature column means and variance to normalize values before
     # prediction.
     self.means = np.array([

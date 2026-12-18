@@ -20,7 +20,9 @@ describe('api service test', () => {
     spyOn(window, 'fetch').and.resolveTo(getInfoResponse);
     const metadata = await apiService.getInfo();
     expect(window.fetch).toHaveBeenCalledWith('./get_info?', {
-      method: 'POST', body: JSON.stringify({inputs: []})
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({inputs: []}),
     });
     expect(metadata).toEqual(mockMetadata);
   });

@@ -24,7 +24,6 @@ import {findSpecKeys, getTypes} from '../lib/utils';
 
 import {ApiService} from './api_service';
 import {LitService} from './lit_service';
-import {StatusService} from './services';
 import {StateObservedByUrlService, UrlConfiguration} from './url_service';
 
 
@@ -42,9 +41,7 @@ export type NewDatapointsFn = (datapoints: IndexedInput[]) => void;
  * (although this may want to be factored out into a complementary class).
  */
 export class AppState extends LitService implements StateObservedByUrlService {
-  constructor(
-      private readonly apiService: ApiService,
-      private readonly statusService: StatusService) {
+  constructor(private readonly apiService: ApiService) {
     super();
     makeObservable(this);
   }
@@ -372,7 +369,6 @@ export class AppState extends LitService implements StateObservedByUrlService {
 
   private async determineCurrentDatasetFromUrl(urlConfiguration: UrlConfiguration) {
     const urlSelectedDataset = urlConfiguration.selectedDataset || '';
-    const urlNewDatasetPath = urlConfiguration.newDatasetPath;
     // Ensure that the currentDataset is part of the available datasets for
     // the currentModel
     const availableDatasets = new Set<string>();
@@ -384,17 +380,6 @@ export class AppState extends LitService implements StateObservedByUrlService {
     }
 
     if (availableDatasets.has(urlSelectedDataset)) {
-      // If the url param is set for creating a new dataset from a path, try
-      // to do that.
-      let newlyCreatedDataset;
-      if (urlNewDatasetPath) {
-        newlyCreatedDataset = await this.createNewDataset(
-          urlSelectedDataset, urlNewDatasetPath);
-        // If the dataset was successfully created, select it.
-        if (newlyCreatedDataset) {
-          return newlyCreatedDataset;
-        }
-      }
       // Return the selected dataset.
       return urlSelectedDataset;
     }
@@ -408,27 +393,6 @@ export class AppState extends LitService implements StateObservedByUrlService {
         return NONE_DS_DICT_KEY;
       }
       return [...availableDatasets][0];
-    }
-  }
-
-  /**
-   * Try to create a new dataset, if the url param is set.
-   * If the url param is not set, or if the dataset creation fails, return null.
-   * @param urlSelectedDataset Original dataset (to clone from).
-   * @param urlNewDatasetPath Path of new datasest.
-   */
-  private async createNewDataset(
-    urlSelectedDataset: string,
-    urlNewDatasetPath: string){
-    try {
-      const newInfo = await this.apiService.createDataset(
-        urlSelectedDataset, {});
-      this.metadata = newInfo[0];
-      return newInfo[1];
-    } catch {
-      this.statusService.addError(`Could not load dataset from
-        ${urlNewDatasetPath}. See console for more details.`);
-      return;
     }
   }
 
