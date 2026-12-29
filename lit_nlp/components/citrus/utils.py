@@ -33,4 +33,4 @@ def normalize_scores(scores: np.ndarray,
 def exponential_kernel(
     distance: float, kernel_width: float = DEFAULT_KERNEL_WIDTH) -> np.ndarray:
   """The exponential kernel."""
-  return np.sqrt(np.exp(-(distance**2) / kernel_width**2))
+  return np.sqrt(np.exp(-(distance**2) / kernel_width**2))  # pyrefly: ignore[bad-return]
